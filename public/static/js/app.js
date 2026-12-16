@@ -1172,6 +1172,7 @@ document.addEventListener("DOMContentLoaded", () => {
        First Bank Gold Buy-Price Telegram Alert System
        =================================================== */
     let currentAlertSettings = null;
+    let isAlertModalDirty = false;
 
     async function loadAlertSettings(silent = false) {
         let localCfg = null;
@@ -1184,7 +1185,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!currentAlertSettings && localCfg) {
             currentAlertSettings = localCfg;
             updateAlertBadgeUI(localCfg, window._latestFirstBankRates);
-            if (!silent) {
+            if (!silent && !isAlertModalDirty) {
                 populateAlertModalUI(localCfg, window._latestFirstBankRates);
             }
         }
@@ -1201,6 +1202,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 // If local user recently saved newer settings, keep local and self-heal server
                 if (localUpdated > serverUpdated) {
                     effectiveSettings = { ...serverCfg, ...localCfg };
+                    // Preserve server's has_bot_token if local copy doesn't have it
+                    if (serverCfg.has_bot_token) {
+                        effectiveSettings.has_bot_token = true;
+                        effectiveSettings.bot_token_masked = serverCfg.bot_token_masked || effectiveSettings.bot_token_masked || "";
+                    }
                     fetch("/api/alerts/settings", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
@@ -1215,7 +1221,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 currentAlertSettings = effectiveSettings;
                 updateAlertBadgeUI(effectiveSettings, data.current_rates);
                 if (!silent) {
-                    populateAlertModalUI(effectiveSettings, data.current_rates);
+                    if (!isAlertModalDirty) {
+                        populateAlertModalUI(effectiveSettings, data.current_rates);
+                    } else {
+                        const curUnit = document.getElementById("alertUnit")?.value || effectiveSettings.unit || "usd_oz";
+                        refreshAlertModalRates(curUnit);
+                        renderAlertHistory(effectiveSettings.history || []);
+                    }
                 }
                 return;
             }
@@ -1226,7 +1238,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (localCfg) {
             currentAlertSettings = localCfg;
             updateAlertBadgeUI(localCfg, window._latestFirstBankRates);
-            if (!silent) {
+            if (!silent && !isAlertModalDirty) {
                 populateAlertModalUI(localCfg, window._latestFirstBankRates);
             }
         }
@@ -1376,14 +1388,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function openAlertModal() {
         if (alertModal) {
+            isAlertModalDirty = false;
             alertModal.style.display = "flex";
             setTimeout(() => alertModal.classList.add("open"), 10);
+            if (currentAlertSettings) {
+                populateAlertModalUI(currentAlertSettings, window._latestFirstBankRates);
+            }
             loadAlertSettings(false);
         }
     }
 
     function closeAlertModal() {
         if (alertModal) {
+            isAlertModalDirty = false;
             alertModal.classList.remove("open");
             setTimeout(() => alertModal.style.display = "none", 250);
             const msgEl = document.getElementById("testResultMsg");
@@ -1398,6 +1415,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (alertModal) {
         alertModal.addEventListener("click", (e) => {
             if (e.target === alertModal) closeAlertModal();
+        });
+        alertModal.addEventListener("input", (e) => {
+            if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) {
+                isAlertModalDirty = true;
+            }
+        });
+        alertModal.addEventListener("change", (e) => {
+            if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) {
+                isAlertModalDirty = true;
+            }
         });
     }
 
@@ -1443,6 +1470,7 @@ document.addEventListener("DOMContentLoaded", () => {
             else if (unit === "gram") price = rates.gram_sell;
             if (price) {
                 alertTargetPrice.value = price;
+                isAlertModalDirty = true;
             }
         });
     }
@@ -1529,7 +1557,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const hasSavedToken = Boolean(currentAlertSettings && currentAlertSettings.has_bot_token);
             if (enabled) {
-                if (target_price <= 0) {
+                if (!Number.isFinite(target_price) || target_price <= 0) {
                     alert("請輸入有效的買進目標價格！");
                     return;
                 }
@@ -1553,18 +1581,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 updated_at: Date.now()
             };
 
-            // Immediately persist non-secret settings in local browser storage and refresh badge
-            const safePayload = {
-                ...sanitizeSettingsForStorage(payload),
-                has_bot_token: Boolean(bot_token || hasSavedToken),
-                bot_token_masked: currentAlertSettings?.bot_token_masked || ""
-            };
-            try {
-                localStorage.setItem("gold_alert_settings", JSON.stringify(safePayload));
-            } catch (e) {}
-            currentAlertSettings = safePayload;
-            updateAlertBadgeUI(safePayload, window._latestFirstBankRates);
-
             btnSaveAlert.disabled = true;
             btnSaveAlert.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 儲存中...';
 
@@ -1574,14 +1590,24 @@ document.addEventListener("DOMContentLoaded", () => {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(payload)
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
 
-                if (data.status === "SUCCESS") {
+                if (res.ok && data.status === "SUCCESS") {
+                    const savedSettings = data.settings || {
+                        ...sanitizeSettingsForStorage(payload),
+                        has_bot_token: Boolean(bot_token || hasSavedToken),
+                        bot_token_masked: currentAlertSettings?.bot_token_masked || ""
+                    };
+                    try {
+                        localStorage.setItem("gold_alert_settings", JSON.stringify(sanitizeSettingsForStorage(savedSettings)));
+                    } catch (e) {}
+                    currentAlertSettings = savedSettings;
+                    isAlertModalDirty = false;
+                    updateAlertBadgeUI(savedSettings, window._latestFirstBankRates);
                     alert("一銀黃金價格警報通知設定已成功儲存！");
-                    loadAlertSettings(false);
                     closeAlertModal();
                 } else {
-                    alert(`儲存失敗: ${data.message || '未知錯誤'}`);
+                    alert(`儲存失敗: ${data.message || data.detail || '未知錯誤'}`);
                 }
             } catch (e) {
                 alert(`儲存設定時連線錯誤: ${e.message}`);

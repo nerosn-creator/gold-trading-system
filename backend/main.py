@@ -413,6 +413,7 @@ async def api_save_alert_settings(request: Request):
         settings["updated_at"] = int(time.time() * 1000)
 
     # If running on serverless (e.g. Vercel), forward the update to the persistent runner tunnel
+    forwarded_settings = None
     if is_serverless:
         sync_url = _get_safe_sync_url()
         if not sync_url:
@@ -430,6 +431,12 @@ async def api_save_alert_settings(request: Request):
             )
             if fwd_res.status_code != 200:
                 raise HTTPException(status_code=502, detail=f"同步至本機電腦失敗 (HTTP {fwd_res.status_code})，請確認本機系統與 Ngrok 正在執行")
+            try:
+                fwd_json = fwd_res.json()
+                if isinstance(fwd_json, dict) and isinstance(fwd_json.get("settings"), dict):
+                    forwarded_settings = fwd_json["settings"]
+            except Exception:
+                pass
         except HTTPException:
             raise
         except Exception as e:
@@ -444,10 +451,11 @@ async def api_save_alert_settings(request: Request):
         else:
             alert_service.stop_alert_monitor()
 
+    response_settings = forwarded_settings if forwarded_settings is not None else settings
     return {
         "status": "SUCCESS",
         "message": "一銀黃金價格警報通知設定已成功儲存！",
-        "settings": alert_service.mask_alert_settings(settings)
+        "settings": alert_service.mask_alert_settings(response_settings)
     }
 
 @app.post("/api/alerts/test")

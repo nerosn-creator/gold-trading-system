@@ -25,16 +25,24 @@ def validate_chat_id(chat_id: str) -> bool:
 
 
 def mask_alert_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
-    """Return a copy of alert settings safe for API responses (never leaks plaintext bot_token)."""
+    """Return a copy of alert settings safe for API responses (never leaks plaintext bot_token).
+    Idempotent: calling it on an already-masked dict preserves has_bot_token and bot_token_masked.
+    """
     safe = dict(settings)
     raw_token = str(safe.get("bot_token", "") or "").strip()
-    safe["has_bot_token"] = bool(raw_token)
-    if len(raw_token) > 8:
-        safe["bot_token_masked"] = f"{raw_token[:4]}...{raw_token[-4:]}"
-    elif raw_token:
-        safe["bot_token_masked"] = "****"
+    if raw_token:
+        safe["has_bot_token"] = True
+        if len(raw_token) > 8:
+            safe["bot_token_masked"] = f"{raw_token[:4]}...{raw_token[-4:]}"
+        else:
+            safe["bot_token_masked"] = "****"
     else:
-        safe["bot_token_masked"] = ""
+        already_has_token = bool(safe.get("has_bot_token"))
+        safe["has_bot_token"] = already_has_token
+        if already_has_token:
+            safe["bot_token_masked"] = str(safe.get("bot_token_masked", "") or "****")
+        else:
+            safe["bot_token_masked"] = ""
     safe["bot_token"] = ""
     return safe
 
